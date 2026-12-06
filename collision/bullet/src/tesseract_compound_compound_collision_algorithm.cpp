@@ -247,6 +247,88 @@ struct TesseractCompoundCompoundLeafCallback : btDbvt::ICollide
   }
 };
 
+/// @brief Deux boîtes exprimées dans le repère de la boîte A : écart des centres, demi-dimensions, axes.
+struct OrientedBoxPair
+{
+  btVector3 center_offset;  ///< centre de B moins centre de A, dans le repère de A
+  btVector3 half_a;         ///< demi-dimensions de A, agrandies du seuil de distance
+  btVector3 half_b;         ///< demi-dimensions de B
+  btMatrix3x3 rotation;     ///< colonnes : axes de B dans le repère de A
+  btMatrix3x3 abs_rotation; ///< valeurs absolues de rotation, plus une marge numérique
+};
+
+/// @brief Teste les 6 axes des deux boîtes ; vrai si l'un d'eux les sépare.
+static DBVT_INLINE bool separatedOnFaceAxes(const OrientedBoxPair& box)
+{
+  for (int i = 0; i < 3; ++i)
+  {
+    const btScalar reach = box.half_a[i] + box.abs_rotation[i].dot(box.half_b);
+    if (btFabs(box.center_offset[i]) > reach)
+    {
+      return true;
+    }
+  }
+  for (int j = 0; j < 3; ++j)
+  {
+    const btVector3 axis = box.rotation.getColumn(j);
+    const btVector3 abs_axis = box.abs_rotation.getColumn(j);
+    if (btFabs(box.center_offset.dot(axis)) > box.half_a.dot(abs_axis) + box.half_b[j])
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// @brief Teste les 9 axes produits vectoriels (arête de A x arête de B) ; vrai si l'un les sépare.
+static DBVT_INLINE bool separatedOnEdgeAxes(const OrientedBoxPair& box)
+{
+  const btMatrix3x3& r = box.rotation;
+  const btMatrix3x3& ar = box.abs_rotation;
+  const btVector3& t = box.center_offset;
+  const btVector3& a = box.half_a;
+  const btVector3& b = box.half_b;
+  for (int i = 0; i < 3; ++i)
+  {
+    const int i1 = (i + 1) % 3;
+    const int i2 = (i + 2) % 3;
+    for (int j = 0; j < 3; ++j)
+    {
+      const int j1 = (j + 1) % 3;
+      const int j2 = (j + 2) % 3;
+      const btScalar distance = btFabs(t[i2] * r[i1][j] - t[i1] * r[i2][j]);
+      const btScalar reach = a[i1] * ar[i2][j] + a[i2] * ar[i1][j] + b[j1] * ar[i][j2] + b[j2] * ar[i][j1];
+      if (distance > reach)
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// @brief Test exact entre deux boîtes orientées (axes séparateurs), symétrique en A et B.
+///
+/// A est agrandie du seuil de distance sur chaque axe : la boîte obtenue contient tous les
+/// points à moins du seuil de A, donc le test n'écarte jamais une paire qui pourrait donner
+/// un contact. Il ne dépend pas de l'objet choisi comme référence.
+static DBVT_INLINE bool
+orientedBoxesOverlap(const btDbvtAabbMm& a, const btDbvtAabbMm& b, const btTransform& xform, btScalar distanceThreshold)
+{
+  OrientedBoxPair box;
+  const btVector3 threshold(distanceThreshold, distanceThreshold, distanceThreshold);
+  box.half_a = a.Extents() + threshold;
+  box.half_b = b.Extents();
+  box.rotation = xform.getBasis();
+  box.center_offset = xform(b.Center()) - a.Center();
+  const btScalar epsilon = btScalar(1e-9);
+  for (int i = 0; i < 3; ++i)
+  {
+    box.abs_rotation[i] = box.rotation[i].absolute() + btVector3(epsilon, epsilon, epsilon);
+  }
+  return !separatedOnFaceAxes(box) && !separatedOnEdgeAxes(box);
+}
+
 static DBVT_INLINE bool
 MyIntersect(const btDbvtAabbMm& a, const btDbvtAabbMm& b, const btTransform& xform, btScalar distanceThreshold)
 {
@@ -255,7 +337,13 @@ MyIntersect(const btDbvtAabbMm& a, const btDbvtAabbMm& b, const btTransform& xfo
   newmin -= btVector3(distanceThreshold, distanceThreshold, distanceThreshold);
   newmax += btVector3(distanceThreshold, distanceThreshold, distanceThreshold);
   btDbvtAabbMm newb = btDbvtAabbMm::FromMM(newmin, newmax);
-  return Intersect(a, newb);
+  // Test actuel d'abord, peu coûteux : s'il sépare les boîtes, la réponse est la même qu'avant.
+  if (!Intersect(a, newb))
+  {
+    return false;
+  }
+  // Sinon, test exact : écarte les recouvrements dus seulement à l'agrandissement de B tournée.
+  return orientedBoxesOverlap(a, b, xform, distanceThreshold);
 }
 
 static inline void MycollideTT(const btDbvtNode* root0,
