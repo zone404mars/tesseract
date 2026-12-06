@@ -183,6 +183,9 @@ std::shared_ptr<BulletCollisionShape> createShapePrimitive(const tesseract::geom
         compound->addChildShape(geomTrans, subshape.get());
       }
     }
+    // L'arbre a ete construit par insertions successives, une par triangle : on le reconstruit de
+    // haut en bas pour des boites plus serrees. Les feuilles (les triangles) ne changent pas.
+    compound->getDynamicAabbTree()->optimizeTopDown();
     collision_shape->top_level = compound;
     return collision_shape;
   }
